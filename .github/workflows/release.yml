@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  goreleaser:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v3
+        with:
+          go-version: '1.20'
+
+      - name: Generate Windows icon resources
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --arch 386,amd64,arm,arm64
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v4
+        with:
+          version: '~> v1'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build Termux debs
+        run: |
+          set -e
+          mkdir -p /tmp/termux-bin termux-dist
+          version="${GITHUB_REF_NAME#v}"
+          for spec in "amd64:amd64" "arm64:arm64" "386:386" "arm:armv7"; do
+            goarch="${spec%%:*}"; binarch="${spec##*:}"
+            GOOS=linux GOARCH="$goarch" GOARM=7 CGO_ENABLED=0 \
+              go build -trimpath -mod=vendor \
+              -ldflags "-s -w -X github.com/KudouShinnyan/go-cqhttp/internal/base.Version=v${version}" \
+              -o "/tmp/termux-bin/go-cqhttp_linux_${binarch}" .
+          done
+          python3 scripts/make_termux_debs.py /tmp/termux-bin . termux-dist "$version"
+
+      - name: Upload Termux assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          sums="$(find dist -name 'go-cqhttp_checksums.txt' | head -1)"
+          ( cd termux-dist && sha256sum *.deb ) >> "$sums"
+          gh release upload "${GITHUB_REF_NAME}" termux-dist/*.deb "$sums" --clobber
